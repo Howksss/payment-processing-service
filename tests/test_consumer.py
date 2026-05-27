@@ -1,7 +1,3 @@
-"""
-Unit tests for Phase 2 Consumer.
-Covers: MSG-02, MSG-03, MSG-04, MSG-05, MSG-06, HOOK-01, HOOK-02
-"""
 import asyncio
 import os
 import uuid
@@ -30,10 +26,6 @@ from consumer.main import (
 )
 
 
-# ---------------------------------------------------------------------------
-# DB fixtures (function-scoped to avoid event loop mismatch)
-# ---------------------------------------------------------------------------
-
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
     get_settings().DATABASE_URL.replace("/payments", "/payments_test"),
@@ -61,15 +53,9 @@ async def db_session(engine):
 
 @pytest_asyncio.fixture
 async def session_factory(engine):
-    """Patched AsyncSessionLocal for consumer code to use test DB."""
     factory = async_sessionmaker(engine, expire_on_commit=False)
     with patch("consumer.main.AsyncSessionLocal", factory):
         yield factory
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 async def create_test_payment(
@@ -111,22 +97,15 @@ def make_mock_msg(message_id="test-msg"):
 
 @pytest.fixture(autouse=True)
 def cleanup_retry_counts():
-    """Ensure _retry_counts is clean before and after each test."""
     _retry_counts.clear()
     yield
     _retry_counts.clear()
-
-
-# ---------------------------------------------------------------------------
-# MSG-02: Outbox relay polls pending rows, publishes, marks published
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_outbox_relay_publishes_and_marks_published(
     db_session, session_factory
 ):
-    """MSG-02: Outbox relay polls pending events, publishes to RabbitMQ, marks as published."""
     payment = await create_test_payment(db_session)
     event = await create_test_outbox_event(db_session, payment.id)
     await db_session.commit()
@@ -145,7 +124,6 @@ async def test_outbox_relay_publishes_and_marks_published(
             assert call_kwargs.kwargs["exchange"] == payments_exchange
             assert call_kwargs.kwargs["routing_key"] == "payment.process"
 
-    # Verify event marked as published (use a fresh session to read)
     async with session_factory() as read_session:
         result = await read_session.execute(
             select(OutboxEvent).where(OutboxEvent.id == event_id)
@@ -155,14 +133,8 @@ async def test_outbox_relay_publishes_and_marks_published(
         assert updated_event.processed_at is not None
 
 
-# ---------------------------------------------------------------------------
-# MSG-03: Consumer emulates processing with sleep
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_emulates_processing(db_session, session_factory):
-    """MSG-03: Consumer emulates 2-5s processing delay via asyncio.sleep."""
     payment = await create_test_payment(db_session)
     await db_session.commit()
     msg = make_mock_msg("test-msg-emulate")
@@ -184,16 +156,10 @@ async def test_process_payment_emulates_processing(db_session, session_factory):
     msg.ack.assert_called_once()
 
 
-# ---------------------------------------------------------------------------
-# MSG-04: Consumer updates payment status to succeeded
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_updates_status_succeeded(
     db_session, session_factory
 ):
-    """MSG-04: Consumer updates payment status to 'succeeded' and sets processed_at."""
     payment = await create_test_payment(db_session)
     await db_session.commit()
     payment_id = payment.id
@@ -222,22 +188,15 @@ async def test_process_payment_updates_status_succeeded(
     msg.ack.assert_called_once()
 
 
-# ---------------------------------------------------------------------------
-# MSG-04: Consumer updates payment status to failed after max retries
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_updates_status_failed_after_max_retries(
     db_session, session_factory
 ):
-    """MSG-04: After MAX_RETRIES failures, payment status set to 'failed' with processed_at."""
     payment = await create_test_payment(db_session)
     await db_session.commit()
     payment_id = payment.id
     msg = make_mock_msg("test-msg-fail")
 
-    # Pre-set retry count so next failure triggers max retries
     _retry_counts["test-msg-fail"] = MAX_RETRIES - 1
 
     with patch("consumer.main.random.uniform", return_value=2.0):
@@ -264,14 +223,8 @@ async def test_process_payment_updates_status_failed_after_max_retries(
     assert "test-msg-fail" not in _retry_counts
 
 
-# ---------------------------------------------------------------------------
-# MSG-06: Retry with exponential backoff
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_retries_with_backoff(db_session, session_factory):
-    """MSG-06: On failure before MAX_RETRIES, sleeps with backoff and nacks for requeue."""
     payment = await create_test_payment(db_session)
     await db_session.commit()
     msg = make_mock_msg("test-msg-retry")
@@ -285,8 +238,6 @@ async def test_process_payment_retries_with_backoff(db_session, session_factory)
                     {"payment_id": str(payment.id)}, msg
                 )
 
-                # First call is the processing emulation sleep(2.0),
-                # second call is the backoff sleep(BACKOFF_DELAYS[0])
                 assert mock_sleep.call_count == 2
                 backoff_call = mock_sleep.call_args_list[1]
                 assert backoff_call.args[0] == BACKOFF_DELAYS[0]
@@ -295,16 +246,10 @@ async def test_process_payment_retries_with_backoff(db_session, session_factory)
     assert _retry_counts["test-msg-retry"] == 1
 
 
-# ---------------------------------------------------------------------------
-# MSG-05: DLQ routing after 3 failures
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_rejects_to_dlq_after_max_retries(
     db_session, session_factory
 ):
-    """MSG-05: After 3 failed attempts, message is rejected (routes to DLQ), not nacked."""
     payment = await create_test_payment(db_session)
     await db_session.commit()
     msg = make_mock_msg("test-msg-dlq")
@@ -327,14 +272,8 @@ async def test_process_payment_rejects_to_dlq_after_max_retries(
     msg.nack.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# HOOK-01: Webhook sends correct payload
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_webhook_sends_correct_payload():
-    """HOOK-01: Webhook POST sends {payment_id, status, processed_at} to webhook_url."""
     mock_response = MagicMock()
     mock_response.raise_for_status = MagicMock()
 
@@ -363,14 +302,8 @@ async def test_webhook_sends_correct_payload():
     )
 
 
-# ---------------------------------------------------------------------------
-# HOOK-02: Webhook retries on HTTP errors
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_webhook_retries_on_http_error():
-    """HOOK-02: Webhook retries on HTTP status errors with exponential backoff."""
     mock_request = MagicMock()
     mock_response_err = MagicMock()
 
@@ -400,19 +333,12 @@ async def test_webhook_retries_on_http_error():
             )
 
             assert mock_client_instance.post.call_count == 3
-            # Backoff: 2**0 = 1, 2**1 = 2
-            assert mock_sleep.call_args_list[0].args[0] == 1  # 2**0
-            assert mock_sleep.call_args_list[1].args[0] == 2  # 2**1
-
-
-# ---------------------------------------------------------------------------
-# HOOK-02: Webhook swallows after 3 failures (D-04)
-# ---------------------------------------------------------------------------
+            assert mock_sleep.call_args_list[0].args[0] == 1
+            assert mock_sleep.call_args_list[1].args[0] == 2
 
 
 @pytest.mark.asyncio
 async def test_webhook_swallows_after_max_failures():
-    """HOOK-02/D-04: After 3 failed webhook attempts, error is swallowed (no exception)."""
     error = httpx.RequestError("Connection refused")
 
     mock_client_instance = AsyncMock()
@@ -426,7 +352,6 @@ async def test_webhook_swallows_after_max_failures():
         with patch(
             "consumer.main.asyncio.sleep", new_callable=AsyncMock
         ):
-            # Should NOT raise
             result = await send_webhook(
                 "https://example.com/hook",
                 "uuid-123",
@@ -438,16 +363,10 @@ async def test_webhook_swallows_after_max_failures():
             assert mock_client_instance.post.call_count == 3
 
 
-# ---------------------------------------------------------------------------
-# Pitfall 6: Idempotent consumer skips already-processed payment
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_skips_already_processed(
     db_session, session_factory
 ):
-    """MSG-04/Pitfall-6: Already-processed payment is acked without re-processing or webhook."""
     payment = await create_test_payment(db_session, status="succeeded")
     await db_session.commit()
     payment_id = payment.id
@@ -468,7 +387,6 @@ async def test_process_payment_skips_already_processed(
     msg.ack.assert_called_once()
     mock_webhook.assert_not_called()
 
-    # Status unchanged
     async with session_factory() as read_session:
         result = await read_session.execute(
             select(Payment).where(Payment.id == payment_id)
@@ -477,14 +395,8 @@ async def test_process_payment_skips_already_processed(
         assert updated_payment.status == "succeeded"
 
 
-# ---------------------------------------------------------------------------
-# CR-02: Missing payment_id rejects immediately
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_rejects_missing_payment_id():
-    """CR-02: Message without payment_id is rejected immediately, no retries."""
     msg = make_mock_msg("test-msg-no-pid")
 
     await process_payment({}, msg)
@@ -496,7 +408,6 @@ async def test_process_payment_rejects_missing_payment_id():
 
 @pytest.mark.asyncio
 async def test_process_payment_rejects_empty_payment_id():
-    """CR-02: Message with empty payment_id is rejected immediately."""
     msg = make_mock_msg("test-msg-empty-pid")
 
     await process_payment({"payment_id": ""}, msg)
@@ -506,16 +417,10 @@ async def test_process_payment_rejects_empty_payment_id():
     msg.nack.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# WR-01: None message_id gets fallback, separate retry counters
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_process_payment_none_message_id_gets_fallback(
     db_session, session_factory
 ):
-    """WR-01: Messages with None message_id use fallback ID, not shared counter."""
     payment = await create_test_payment(db_session)
     await db_session.commit()
 
@@ -527,20 +432,11 @@ async def test_process_payment_none_message_id_gets_fallback(
             with patch("consumer.main.asyncio.sleep", new_callable=AsyncMock):
                 await process_payment({"payment_id": str(payment.id)}, msg1)
 
-    # msg1 failed once, counter should be 1 for msg1's fallback key
-    # msg2 is a different object, so id(msg2) != id(msg1) => different key
-    # Verify _retry_counts does NOT have None as a key
     assert None not in _retry_counts
-
-
-# ---------------------------------------------------------------------------
-# WR-03: Invalid UUID rejects immediately
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_process_payment_rejects_invalid_uuid():
-    """WR-03: Invalid UUID payment_id is rejected immediately, no retries."""
     msg = make_mock_msg("test-msg-bad-uuid")
 
     await process_payment({"payment_id": "not-a-valid-uuid"}, msg)
@@ -551,14 +447,8 @@ async def test_process_payment_rejects_invalid_uuid():
     assert "test-msg-bad-uuid" not in _retry_counts
 
 
-# ---------------------------------------------------------------------------
-# WR-02: Relay done callback logs critical on unexpected exit
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_relay_done_callback_logs_on_exception():
-    """WR-02: Done callback logs critical when relay task exits with exception."""
     task = AsyncMock(spec=asyncio.Task)
     task.cancelled.return_value = False
     task.exception.return_value = RuntimeError("boom")
@@ -570,7 +460,6 @@ async def test_relay_done_callback_logs_on_exception():
 
 @pytest.mark.asyncio
 async def test_relay_done_callback_logs_on_cancel():
-    """WR-02: Done callback logs critical when relay task is cancelled."""
     task = AsyncMock(spec=asyncio.Task)
     task.cancelled.return_value = True
 

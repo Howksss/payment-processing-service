@@ -24,13 +24,6 @@ async def create_payment(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
     db: AsyncSession = Depends(get_db),
 ) -> PaymentResponse:
-    """
-    POST /api/v1/payments -- creates a payment.
-
-    Idempotency: duplicate Idempotency-Key returns the existing payment (D-09).
-    Atomicity: payment row + outbox row written in single transaction (MSG-01).
-    """
-    # INSERT ON CONFLICT DO NOTHING RETURNING * -- atomic idempotency guard (D-09)
     stmt = (
         insert(Payment)
         .values(
@@ -51,14 +44,11 @@ async def create_payment(
         payment = result.scalars().first()
 
         if payment is None:
-            # Conflict -- idempotency_key already exists; return existing payment
             existing = await db.execute(
                 select(Payment).where(Payment.idempotency_key == idempotency_key)
             )
             payment = existing.scalars().one()
-            # No outbox row written -- duplicate request, not a new event
         else:
-            # New payment -- write outbox row in SAME transaction (MSG-01 atomicity)
             outbox = OutboxEvent(
                 payment_id=payment.id,
                 payload={
@@ -82,7 +72,6 @@ async def get_payment(
     payment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> PaymentResponse:
-    """GET /api/v1/payments/{payment_id} -- retrieve payment detail (API-02)."""
     result = await db.execute(
         select(Payment).where(Payment.id == payment_id)
     )

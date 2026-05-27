@@ -20,8 +20,6 @@ class Payment(Base):
     amount: Mapped[Decimal] = mapped_column(NUMERIC(12, 2), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     description: Mapped[str | None] = mapped_column(String, nullable=True)
-    # 'metadata' attribute name collides with Base.metadata — use payment_metadata,
-    # alias to 'metadata' column via name=
     payment_metadata: Mapped[dict | None] = mapped_column(
         JSONB, name="metadata", nullable=True
     )

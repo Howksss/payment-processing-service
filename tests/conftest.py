@@ -1,6 +1,5 @@
 import os
 
-# Set test env vars BEFORE any app imports to ensure get_settings() picks up test values
 os.environ.setdefault("API_KEY", "test-api-key-value")
 os.environ.setdefault("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
 
@@ -11,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.models import Base
 from app.settings import get_settings
 
-# Use TEST_DATABASE_URL if set, otherwise derive from DATABASE_URL
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
     get_settings().DATABASE_URL.replace("/payments", "/payments_test"),

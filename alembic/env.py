@@ -8,13 +8,10 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 
-# Import models BEFORE target_metadata — autogenerate produces empty migrations otherwise
 from app.models import Base  # noqa: F401
 
 config = context.config
 
-# Override sqlalchemy.url from DATABASE_URL env var when set (Docker uses
-# service hostnames instead of localhost from alembic.ini)
 _db_url = os.environ.get("DATABASE_URL")
 if _db_url:
     config.set_main_option("sqlalchemy.url", _db_url)

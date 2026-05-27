@@ -17,11 +17,9 @@ from app.settings import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# --- Broker & App ---
 broker = RabbitBroker(settings.RABBITMQ_URL)
 app = FastStream(broker)
 
-# --- RabbitMQ Topology ---
 payments_exchange = RabbitExchange(
     "payments.exchange", type=ExchangeType.DIRECT, durable=True
 )
@@ -40,15 +38,12 @@ payments_queue = RabbitQueue(
 )
 dlq_queue = RabbitQueue("payments.dlq", durable=True, routing_key="payment.dead")
 
-# --- Retry tracking (in-memory, single consumer -- D-10) ---
 _retry_counts: dict[str, int] = {}
 MAX_RETRIES = 3
 BACKOFF_DELAYS = [1, 2, 4]
 
 
-# --- Outbox Relay (D-06, D-07, D-08, D-09, MSG-02) ---
 async def outbox_relay_loop() -> None:
-    """Poll outbox table, publish pending events to RabbitMQ, mark published."""
     while True:
         try:
             async with AsyncSessionLocal() as session:
@@ -66,12 +61,11 @@ async def outbox_relay_loop() -> None:
                             exchange=payments_exchange,
                             routing_key="payment.process",
                         )
-                        # D-07: mark published immediately per row
                         event.status = "published"
                         event.processed_at = datetime.now(timezone.utc)
         except Exception:
             logger.exception("Outbox relay error")
-        await asyncio.sleep(1)  # D-09: 1s polling interval
+        await asyncio.sleep(1)
 
 
 _relay_task: asyncio.Task | None = None
@@ -91,14 +85,12 @@ async def start_relay() -> None:
     _relay_task.add_done_callback(_relay_done_callback)
 
 
-# --- DLQ subscriber (ensures queue+exchange binding exists -- Pitfall 5) ---
 @broker.subscriber(dlq_queue, dlx_exchange)
 async def dlq_handler(body: dict, msg: RabbitMessage) -> None:
     logger.warning("Message in DLQ: payment_id=%s", body.get("payment_id"))
     await msg.ack()
 
 
-# --- Webhook sender (D-01, D-02, D-04, HOOK-01, HOOK-02) ---
 async def send_webhook(
     webhook_url: str, payment_id: str, status: str, processed_at: str
 ) -> None:
@@ -116,13 +108,12 @@ async def send_webhook(
             except (httpx.HTTPStatusError, httpx.RequestError) as e:
                 logger.warning("Webhook attempt %d failed: %s", attempt + 1, e)
                 if attempt < 2:
-                    await asyncio.sleep(2 ** attempt)  # 1s, 2s
+                    await asyncio.sleep(2 ** attempt)
     logger.error(
         "Webhook delivery failed after 3 attempts for payment %s", payment_id
     )
 
 
-# --- Main subscriber (MSG-03, MSG-04, MSG-05, MSG-06, D-03, D-10) ---
 @broker.subscriber(
     payments_queue, payments_exchange, ack_policy=AckPolicy.MANUAL
 )
@@ -145,14 +136,12 @@ async def process_payment(body: dict, msg: RabbitMessage) -> None:
     attempt = _retry_counts.get(message_id, 0)
 
     try:
-        # Emulate processing (MSG-03: 2-5s, 90/10 success/fail)
         await asyncio.sleep(random.uniform(2, 5))
         success = random.random() < 0.9
 
         if not success:
             raise Exception("Payment processing failed (emulated)")
 
-        # Update DB on success (MSG-04)
         webhook_url = None
         async with AsyncSessionLocal() as session:
             async with session.begin():
@@ -165,7 +154,6 @@ async def process_payment(body: dict, msg: RabbitMessage) -> None:
                     payment.processed_at = datetime.now(timezone.utc)
                     webhook_url = payment.webhook_url
 
-        # Webhook (HOOK-01, D-03: inline after DB update)
         if webhook_url:
             await send_webhook(
                 webhook_url,
@@ -185,7 +173,6 @@ async def process_payment(body: dict, msg: RabbitMessage) -> None:
         )
 
         if attempt >= MAX_RETRIES:
-            # Mark as failed in DB before DLQ
             webhook_url = None
             try:
                 async with AsyncSessionLocal() as session:
@@ -199,7 +186,6 @@ async def process_payment(body: dict, msg: RabbitMessage) -> None:
                             payment.processed_at = datetime.now(timezone.utc)
                             webhook_url = payment.webhook_url
 
-                # Webhook for failed status (D-03, HOOK-01)
                 if webhook_url:
                     await send_webhook(
                         webhook_url,
@@ -213,7 +199,7 @@ async def process_payment(body: dict, msg: RabbitMessage) -> None:
                 )
             finally:
                 _retry_counts.pop(message_id, None)
-                await msg.reject()  # Routes to DLQ via x-dead-letter-exchange
+                await msg.reject()
         else:
-            await asyncio.sleep(BACKOFF_DELAYS[attempt - 1])  # 1s, 2s, 4s
-            await msg.nack()  # Requeue for retry (requeue=True is default)
+            await asyncio.sleep(BACKOFF_DELAYS[attempt - 1])
+            await msg.nack()

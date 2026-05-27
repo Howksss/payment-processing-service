@@ -27,3 +27,8 @@ Thumbs.db
 
 # Alembic
 alembic/versions/__pycache__/
+
+# Misc
+*.pdf
+.planning/
+CLAUDE.md
