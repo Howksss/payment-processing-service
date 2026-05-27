@@ -1,0 +1,9 @@
+.venv/
+.git/
+.planning/
+tests/
+__pycache__/
+*.pyc
+.env
+.gitignore
+*.md
