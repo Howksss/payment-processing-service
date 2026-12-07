@@ -27,8 +27,8 @@ API принимает запрос на создание платежа и в �
 ## Быстрый старт
 
 ```bash
-git clone <repo-url>
-cd arisha
+git clone https://github.com/Howksss/payment-processing-service.git
+cd payment-processing-service
 cp .env.example .env
 docker compose up --build
 ```
